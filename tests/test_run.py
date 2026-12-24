@@ -101,6 +101,41 @@ def test_missing_state_aborts_run(cfg_with, project, make_ticket):
     linear = FakeLinear({("P", "Todo"): [make_ticket()]})
     with pytest.raises(StateNotFound, match="In Reveiw"):
         run(cfg, linear)
+    assert linear.moves == [] and linear.comments == []
+
+
+def test_missing_failed_state_posts_nothing(cfg_with, project, make_ticket):
+    cfg = cfg_with([shell_step("true")], projects=[project])
+    states = {"Todo": "s1", "In Progress": "s2", "In Review": "s3"}  # no Blocked
+    linear = FakeLinear({("P", "Todo"): [make_ticket(labels=["agent:ghost"], states=states)]})
+    with pytest.raises(StateNotFound, match="Blocked"):
+        run(cfg, linear)
+    assert linear.comments == []
+
+
+def test_reclaim_with_missing_failed_state_posts_nothing(cfg_with, project, make_ticket):
+    cfg = cfg_with([shell_step("true")], projects=[project])
+    states = {"Todo": "s1", "In Progress": "s2", "In Review": "s3"}
+    linear = FakeLinear({("P", "In Progress"): [make_ticket(states=states)]})
+    with pytest.raises(StateNotFound):
+        run(cfg, linear)
+    assert linear.comments == []
+
+
+def test_missing_final_state_runs_nothing(cfg_with, project, make_ticket, tmp_path):
+    cfg = cfg_with([shell_step("touch ran")], projects=[project], final_state="Shipped")
+    linear = FakeLinear({("P", "Todo"): [make_ticket()]})
+    with pytest.raises(StateNotFound, match="Shipped"):
+        run(cfg, linear)
+    assert linear.moves == [] and linear.comments == []
+
+
+def test_non_utf8_stderr_still_reports_failure(cfg_with, project, make_ticket):
+    cfg = cfg_with([shell_step("printf 'bad \\377\\n' >&2; false")], projects=[project])
+    linear = FakeLinear({("P", "Todo"): [make_ticket()]})
+    run(cfg, linear)
+    assert linear.moves[-1] == ("ENG-1", "Blocked")
+    assert "bad" in linear.comments[0][1]
 
 
 def test_dry_run_touches_nothing(cfg_with, project, make_ticket):

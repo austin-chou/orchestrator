@@ -11,7 +11,9 @@ API_URL = "https://api.linear.app/graphql"
 
 ISSUES = """
 query($project: String!, $state: String!) {
-  issues(first: 50, filter: {project: {name: {eq: $project}}, state: {name: {eq: $state}}}) {
+  issues(first: 50, filter: {
+      project: {name: {eq: $project}}, state: {name: {eq: $state}},
+      labels: {some: {name: {startsWith: "agent:"}}}}) {
     nodes { id identifier title description url branchName createdAt
       labels(first: 25) { nodes { name } }
       comments(first: 50) { nodes { body createdAt user { name } } }

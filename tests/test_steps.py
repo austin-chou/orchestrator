@@ -120,3 +120,41 @@ def test_nonzero_exit_fails_with_step_number(cfg_with, worktree, make_ticket, tm
     with pytest.raises(StepFailed, match="step 2"):
         run(cfg, make_ticket(), worktree, tmp_path)
     assert "boom" in (tmp_path / "step.log").read_text()
+
+
+def test_placeholders_in_ticket_text_stay_literal(cfg_with, worktree, make_ticket, tmp_path):
+    cfg = cfg_with([agent_step("{{ticket.description}}")])
+    run(cfg, make_ticket(description="GET /api/{model}/run {prompt}"), worktree, tmp_path)
+    assert (worktree / "notes.txt").read_text() == "GET /api/{model}/run {prompt}\n"
+
+
+def test_detached_grandchild_does_not_hang(cfg_with, worktree, make_ticket, tmp_path):
+    daemon = "python3 -c 'import os,time; os.setsid(); time.sleep(4)' & echo hi"
+    cfg = cfg_with([shell_step(daemon, save="out", timeout=30)])
+    start = time.monotonic()
+    ctx = run(cfg, make_ticket(), worktree, tmp_path)
+    assert ctx["out"] == "hi"
+    assert time.monotonic() - start < 2.5
+
+
+def test_background_job_does_not_turn_success_into_timeout(cfg_with, worktree, make_ticket, tmp_path):
+    cfg = cfg_with([shell_step("sleep 30 & echo hi", save="out", timeout=3)])
+    assert run(cfg, make_ticket(), worktree, tmp_path)["out"] == "hi"
+
+
+def test_non_utf8_stdout_is_not_a_crash(cfg_with, worktree, make_ticket, tmp_path):
+    cfg = cfg_with([shell_step("printf 'ok \\377\\n'", save="out")])
+    assert run(cfg, make_ticket(), worktree, tmp_path)["out"].startswith("ok ")
+
+
+def test_deleted_remote_branch_starts_from_base(origin_and_clone, tmp_path, make_ticket):
+    bare, clone = origin_and_clone
+    ticket = make_ticket()
+    path = prepare_worktree(clone, tmp_path / "worktrees", ticket, "main")
+    (path / "w").write_text("x")
+    git(path, "add", "w")
+    git(path, "commit", "-qm", "w")
+    git(path, "push", "-q", "origin", ticket.branch)
+    git(bare, "branch", "-D", ticket.branch)  # PR merged, branch deleted on GitHub
+    again = prepare_worktree(clone, tmp_path / "worktrees", ticket, "main")
+    assert git(again, "rev-parse", "HEAD") == git(clone, "rev-parse", "origin/main")

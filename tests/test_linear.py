@@ -61,6 +61,7 @@ def test_issues_sends_key_and_filters(calls):
     assert req.get_header("Authorization") == "k"
     body = json.loads(req.data)
     assert body["variables"] == {"project": "Web App", "state": "Todo"}
+    assert 'labels: {some: {name: {startsWith: "agent:"}}}' in body["query"]
 
 
 def test_set_state_and_comment(calls):

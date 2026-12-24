@@ -2,8 +2,9 @@
 
 import os
 import signal
+import re
 import subprocess
-import threading
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Mapping, TextIO
@@ -11,10 +12,11 @@ from typing import Callable, Mapping, TextIO
 from .config import Agent, Config, Project, Workflow
 from .linear import LinearAPI
 from .template import render
-from .tickets import LabelError, Ticket, context, has_agent_label, parse_labels, pick, waiting_on
+from .tickets import LabelError, Ticket, context, has_agent_label, parse_labels, pick, state_id, waiting_on
 
 MAX_COMMENT = 10_000
 LOG_TAIL = 40
+PLACEHOLDER = re.compile(r"\{(prompt|model)\}")
 INTERRUPTED = "Interrupted: the orchestrator stopped mid-run. Move back to Todo to retry."
 
 
@@ -29,40 +31,34 @@ def step_env(scrub: list[str], extra: Mapping[str, str], base: Mapping[str, str]
 
 
 def run_command(argv: list[str], cwd: Path, env: dict[str, str], log: TextIO, timeout: int) -> str:
-    """Run argv, tee stdout into log (stderr goes straight there), return stdout stripped."""
+    """Run argv with stderr going to log; append stdout to log afterwards and return it stripped."""
     log.flush()
-    try:
-        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=log,
-                                text=True, start_new_session=True)
-    except OSError as e:
-        raise StepFailed(f"cannot run {argv[0]}: {e}") from e
-
-    timed_out = threading.Event()
-
-    def kill() -> None:
-        timed_out.set()
+    # stdout goes to a file, not a pipe, so a detached grandchild holding it can't stall us.
+    with tempfile.TemporaryFile() as out:
         try:
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=out, stderr=log, start_new_session=True)
+        except OSError as e:
+            raise StepFailed(f"cannot run {argv[0]}: {e}") from e
+        try:
+            proc.wait(timeout=timeout)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        try:  # kill whatever is left in the step's process group
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except OSError:
             pass
-
-    timer = threading.Timer(timeout, kill)
-    timer.start()
-    out = []
-    try:
-        for line in proc.stdout:
-            log.write(line)
-            out.append(line)
         proc.wait()
-    finally:
-        timer.cancel()
-        log.flush()
+        out.seek(0)
+        text = out.read().decode(errors="replace")
+    log.write(text)
+    log.flush()
 
-    if timed_out.is_set():
+    if timed_out:
         raise StepFailed(f"timed out after {timeout}s")
     if proc.returncode != 0:
         raise StepFailed(f"exited with status {proc.returncode}")
-    return "".join(out).strip()
+    return text.strip()
 
 
 def run_workflow(cfg: Config, agent: Agent, wf: Workflow, ticket: Ticket, cwd: Path, base: str,
@@ -73,7 +69,8 @@ def run_workflow(cfg: Config, agent: Agent, wf: Workflow, ticket: Ticket, cwd: P
         log.write(f"\n=== step {i} ({step.kind}) ===\n")
         if step.kind == "agent":
             prompt = render(step.text, ctx)
-            argv = [p.replace("{prompt}", prompt).replace("{model}", agent.model) for p in agent.harness.cmd]
+            values = {"prompt": prompt, "model": agent.model}
+            argv = [PLACEHOLDER.sub(lambda m: values[m.group(1)], p) for p in agent.harness.cmd]
             env = step_env(cfg.scrub_env, agent.harness.env)
         else:
             argv = ["bash", "-c", step.text]
@@ -102,7 +99,7 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
 def prepare_worktree(repo: Path, workdir: Path, ticket: Ticket, base: str) -> Path:
     path = workdir / ticket.identifier
     workdir.mkdir(parents=True, exist_ok=True)
-    _git(repo, "fetch", "-q", "origin")
+    _git(repo, "fetch", "-q", "--prune", "origin")
     if path.exists():
         remove_worktree(repo, path)
     _git(repo, "worktree", "prune")
@@ -132,13 +129,22 @@ def _resolve(cfg: Config, project: Project, ticket: Ticket) -> tuple[Agent, Work
     return cfg.agents[agent_name], cfg.workflows[wf_name]
 
 
+def _check_states(ticket: Ticket, *names: str | None) -> None:
+    """Raise StateNotFound before any side effect, so a typo can't leave a half-handled ticket."""
+    for name in names:
+        if name:
+            state_id(ticket, name)
+
+
 def process(cfg: Config, linear: LinearAPI, project: Project, ticket: Ticket) -> None:
+    _check_states(ticket, cfg.states.working, cfg.states.failed, cfg.states.review)
     try:
         agent, wf = _resolve(cfg, project, ticket)
     except LabelError as e:
         _post(linear, ticket, f"Orchestrator can't run this ticket: {e}")
         linear.set_state(ticket, cfg.states.failed)
         return
+    _check_states(ticket, wf.final_state)
 
     linear.set_state(ticket, cfg.states.working)
     cfg.logdir.mkdir(parents=True, exist_ok=True)
@@ -155,7 +161,7 @@ def process(cfg: Config, linear: LinearAPI, project: Project, ticket: Ticket) ->
             failure = str(e)
 
     if failure:
-        tail = "".join(log_path.read_text().splitlines(keepends=True)[-LOG_TAIL:])
+        tail = "".join(log_path.read_text(errors="replace").splitlines(keepends=True)[-LOG_TAIL:])
         _post(linear, ticket, f"Orchestrator run failed: {failure}\n\nLog: {log_path}\n\n```\n{tail}\n```")
         linear.set_state(ticket, cfg.states.failed)
         return
@@ -197,6 +203,7 @@ def run(cfg: Config, linear: LinearAPI, dry_run: bool = False, out: Callable[[st
     for project in cfg.projects:
         for t in linear.issues(project.linear, cfg.states.working):
             if has_agent_label(t):
+                _check_states(t, cfg.states.failed)
                 _post(linear, t, INTERRUPTED)
                 linear.set_state(t, cfg.states.failed)
 
