@@ -4,12 +4,18 @@ import os
 import signal
 import subprocess
 import threading
+from datetime import datetime
 from pathlib import Path
-from typing import Mapping, TextIO
+from typing import Callable, Mapping, TextIO
 
-from .config import Agent, Config, Workflow
+from .config import Agent, Config, Project, Workflow
+from .linear import LinearAPI
 from .template import render
-from .tickets import Ticket, context
+from .tickets import LabelError, Ticket, context, has_agent_label, parse_labels, pick, waiting_on
+
+MAX_COMMENT = 10_000
+LOG_TAIL = 40
+INTERRUPTED = "Interrupted: the orchestrator stopped mid-run. Move back to Todo to retry."
 
 
 class StepFailed(Exception):
@@ -109,3 +115,99 @@ def prepare_worktree(repo: Path, workdir: Path, ticket: Ticket, base: str) -> Pa
 
 def remove_worktree(repo: Path, path: Path) -> None:
     _git(repo, "worktree", "remove", "--force", str(path))
+
+
+def _post(linear: LinearAPI, ticket: Ticket, body: str) -> None:
+    linear.comment(ticket, body[:MAX_COMMENT])
+
+
+def _resolve(cfg: Config, project: Project, ticket: Ticket) -> tuple[Agent, Workflow]:
+    """Agent and workflow for a ticket, or LabelError saying why not."""
+    agent_name, wf_name = parse_labels(ticket.labels)
+    if agent_name not in cfg.agents:
+        raise LabelError(f"unknown agent {agent_name!r} (configured: {', '.join(cfg.agents)})")
+    wf_name = wf_name or project.workflow
+    if wf_name not in cfg.workflows:
+        raise LabelError(f"unknown workflow {wf_name!r} (configured: {', '.join(cfg.workflows)})")
+    return cfg.agents[agent_name], cfg.workflows[wf_name]
+
+
+def process(cfg: Config, linear: LinearAPI, project: Project, ticket: Ticket) -> None:
+    try:
+        agent, wf = _resolve(cfg, project, ticket)
+    except LabelError as e:
+        _post(linear, ticket, f"Orchestrator can't run this ticket: {e}")
+        linear.set_state(ticket, cfg.states.failed)
+        return
+
+    linear.set_state(ticket, cfg.states.working)
+    cfg.logdir.mkdir(parents=True, exist_ok=True)
+    log_path = cfg.logdir / f"{ticket.identifier}-{datetime.now():%Y%m%d-%H%M%S}.log"
+    failure = None
+    with open(log_path, "w") as log:
+        try:
+            path = prepare_worktree(project.repo, cfg.workdir, ticket, project.base)
+            ctx = run_workflow(cfg, agent, wf, ticket, path, project.base, log)
+        except subprocess.CalledProcessError as e:
+            log.write(e.stderr or "")
+            failure = f"{' '.join(e.cmd)} failed"
+        except StepFailed as e:
+            failure = str(e)
+
+    if failure:
+        tail = "".join(log_path.read_text().splitlines(keepends=True)[-LOG_TAIL:])
+        _post(linear, ticket, f"Orchestrator run failed: {failure}\n\nLog: {log_path}\n\n```\n{tail}\n```")
+        linear.set_state(ticket, cfg.states.failed)
+        return
+
+    if wf.comment:
+        _post(linear, ticket, render(wf.comment, ctx))
+    linear.set_state(ticket, wf.final_state or cfg.states.review)
+    remove_worktree(project.repo, path)
+
+
+def _ready(cfg: Config, linear: LinearAPI, project: Project) -> list[Ticket]:
+    return [t for t in linear.issues(project.linear, cfg.states.ready) if has_agent_label(t)]
+
+
+def _dry_run(cfg: Config, linear: LinearAPI, out: Callable[[str], None]) -> None:
+    for project in cfg.projects:
+        tickets = _ready(cfg, linear, project)
+        chosen = pick(tickets)
+        for t in sorted(tickets, key=lambda t: t.created_at):
+            prefix = f"{project.linear}: {t.identifier}"
+            if waiting_on(t):
+                out(f"{prefix} waiting on {', '.join(waiting_on(t))}")
+                continue
+            try:
+                agent, wf = _resolve(cfg, project, t)
+            except LabelError as e:
+                out(f"{prefix} invalid: {e}")
+                continue
+            queued = "" if t is chosen else "queued "
+            out(f"{prefix} {queued}agent={agent.name} workflow={wf.name}")
+
+
+def run(cfg: Config, linear: LinearAPI, dry_run: bool = False, out: Callable[[str], None] = print) -> None:
+    if dry_run:
+        _dry_run(cfg, linear, out)
+        return
+
+    # systemd never overlaps runs, so anything still "working" died with a previous run.
+    for project in cfg.projects:
+        for t in linear.issues(project.linear, cfg.states.working):
+            if has_agent_label(t):
+                _post(linear, t, INTERRUPTED)
+                linear.set_state(t, cfg.states.failed)
+
+    # One ticket per project per pass, so a busy project can't starve the others.
+    while True:
+        progressed = False
+        for project in cfg.projects:
+            ticket = pick(_ready(cfg, linear, project))
+            if ticket:
+                out(f"{project.linear}: running {ticket.identifier}")
+                process(cfg, linear, project, ticket)
+                progressed = True
+        if not progressed:
+            break
