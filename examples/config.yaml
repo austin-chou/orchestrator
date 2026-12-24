@@ -1,0 +1,63 @@
+linear:
+  api_key: ${LINEAR_API_KEY}
+  states: {ready: Todo, working: In Progress, review: In Review, failed: Blocked}
+
+workdir: ~/.local/share/orchestrator/worktrees   # per-ticket git worktrees
+logdir:  ~/.local/state/orchestrator/logs
+
+harnesses:                       # how to invoke a CLI; argv list, no shell
+  claude:
+    cmd: [claude, -p, "{prompt}", --model, "{model}", --dangerously-skip-permissions]
+  claude-openrouter:
+    cmd: [claude, -p, "{prompt}", --model, "{model}", --dangerously-skip-permissions]
+    env: {ANTHROPIC_BASE_URL: https://openrouter.ai/api, ANTHROPIC_AUTH_TOKEN: "${OPENROUTER_API_KEY}", ANTHROPIC_API_KEY: ""}
+  opencode:
+    cmd: [opencode, run, --model, "{model}", "{prompt}"]
+
+agents:                          # label agent:<name> picks one of these
+  claude: {harness: claude, model: opus}
+  sonnet: {harness: claude, model: sonnet}
+  qwen:   {harness: opencode, model: openrouter/qwen/qwen3-coder}
+
+workflows:
+  code-pr-review:
+    steps:
+      - agent: |
+          You are working on Linear ticket {{ticket.identifier}}: {{ticket.title}}
+          {{ticket.url}}
+
+          {{ticket.description}}
+
+          Ticket comments:
+          {{ticket.comments}}
+
+          Implement this in the current repository. If this branch already has a PR, read its
+          review comments with `gh pr view --comments` and address them.
+          Commit with clear messages. Do not push.
+      - shell: git push -u origin "$BRANCH"
+      - shell: |
+          gh pr view "$BRANCH" --json url -q .url 2>/dev/null ||
+            gh pr create --base "$BASE" --head "$BRANCH" --title "$TICKET_IDENTIFIER: $TICKET_TITLE" --body "Closes $TICKET_URL"
+        save: pr_url                       # stdout captured into a variable
+      - agent: |
+          A PR is open for this branch: {{pr_url}}. Review the diff against {{base}} and use
+          `gh pr review --comment` / `gh api` to leave inline comments that help a human reviewer
+          understand the change (intent, risky spots, what to test). Don't change code.
+    comment: "PR opened: {{pr_url}}"       # posted to Linear on success
+  spike:
+    final_state: Done
+    steps:
+      - agent: |
+          Investigate {{ticket.identifier}}: {{ticket.title}}
+
+          {{ticket.description}}
+
+          Don't change code. Print your findings as markdown.
+        save: findings
+    comment: "{{findings}}"
+
+projects:                        # Linear project name → local clone
+  - linear: Web App
+    repo: ~/code/webapp
+    base: main
+    workflow: code-pr-review
