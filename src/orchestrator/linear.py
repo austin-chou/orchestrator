@@ -13,9 +13,9 @@ ISSUES = """
 query($project: String!, $state: String!) {
   issues(first: 50, filter: {
       project: {name: {eq: $project}}, state: {name: {eq: $state}},
-      labels: {some: {name: {startsWith: "agent:"}}}}) {
+      labels: {some: {or: [{name: {startsWith: "agent:"}}, {parent: {name: {eq: "agent"}}}]}}}) {
     nodes { id identifier title description url branchName createdAt
-      labels(first: 25) { nodes { name } }
+      labels(first: 25) { nodes { name parent { name } } }
       comments(first: 50) { nodes { body createdAt user { name } } }
       inverseRelations(first: 25) { nodes { type issue { identifier state { type } } } }
       team { states(first: 50) { nodes { id name } } } } } }
@@ -42,6 +42,12 @@ class LinearAPI(Protocol):
     def comment(self, ticket: Ticket, body: str) -> None: ...
 
 
+def _label_name(label: dict) -> str:
+    """A label in a group comes back as its short name plus parent; read it as "group:name"."""
+    parent = label.get("parent")
+    return f"{parent['name']}:{label['name']}" if parent else label["name"]
+
+
 def ticket_from_node(node: dict) -> Ticket:
     comments = [
         Comment((c.get("user") or {}).get("name", "unknown"), c["createdAt"], c["body"])
@@ -55,7 +61,7 @@ def ticket_from_node(node: dict) -> Ticket:
         url=node["url"],
         branch=node["branchName"],
         created_at=node["createdAt"],
-        labels=[label["name"] for label in node["labels"]["nodes"]],
+        labels=[_label_name(label) for label in node["labels"]["nodes"]],
         comments=sorted(comments, key=lambda c: c.created_at),
         blockers=[
             (r["issue"]["identifier"], r["issue"]["state"]["type"])

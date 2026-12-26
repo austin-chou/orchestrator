@@ -15,6 +15,10 @@ ticket along in Linear. Linear is the only state.
 | — | Failure: comments with the last 40 log lines and the log path, moves it to **Blocked** |
 | Review the PR, leave comments, drag back to **Todo** | Continues the same branch and PR; the agent sees ticket and PR comments |
 
+**Label groups.** A label inside a Linear label group reads as `group:name`, so a
+label `sonnet` in a group named `agent` works the same as a plain `agent:sonnet`
+label (likewise a `workflow` group). Linear allows only one label per group.
+
 **Order.** Tickets wait until every ticket that *blocks* them (Linear "blocked by")
 is Done or Canceled. A blocker in In Review still blocks, because new branches start
 from `base` and need the blocker merged. Among unblocked tickets, the oldest goes

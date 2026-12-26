@@ -32,6 +32,17 @@ def test_ticket_from_node():
     assert t.states == {"Todo": "s-todo", "In Review": "s-rev"}
 
 
+def test_grouped_labels_read_as_prefixed():
+    # Linear returns a label in a group as its short name plus parent: {name: "sonnet", parent: {name: "agent"}}.
+    node = {**NODE, "labels": {"nodes": [
+        {"name": "kimi-k-3-1", "parent": {"name": "agent"}},
+        {"name": "spike", "parent": {"name": "workflow"}},
+        {"name": "agent:claude", "parent": None},
+        {"name": "bug"},
+    ]}}
+    assert ticket_from_node(node).labels == ["agent:kimi-k-3-1", "workflow:spike", "agent:claude", "bug"]
+
+
 class FakeResponse(io.BytesIO):
     def __enter__(self):
         return self
@@ -61,7 +72,10 @@ def test_issues_sends_key_and_filters(calls):
     assert req.get_header("Authorization") == "k"
     body = json.loads(req.data)
     assert body["variables"] == {"project": "Web App", "state": "Todo"}
-    assert 'labels: {some: {name: {startsWith: "agent:"}}}' in body["query"]
+    query = " ".join(body["query"].split())
+    assert ('labels: {some: {or: [{name: {startsWith: "agent:"}}, {parent: {name: {eq: "agent"}}}]}}'
+            in query)
+    assert "labels(first: 25) { nodes { name parent { name } } }" in query
 
 
 def test_set_state_and_comment(calls):
