@@ -9,7 +9,7 @@ from .linear import Linear, LinearError
 from .runner import run
 from .tickets import StateNotFound
 
-DEFAULT_CONFIG = "~/.config/orchestrator/config.yaml"
+DEFAULT_CONFIG = Path(__file__).parent / "config.yaml"
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -29,7 +29,8 @@ agent-labeled ticket left in In Progress to Blocked with an "Interrupted" commen
 
 ## Config
 
-`~/.config/orchestrator/config.yaml`. See [`examples/config.yaml`](examples/config.yaml).
+[`src/orchestrator/config.yaml`](src/orchestrator/config.yaml), next to the code. Pass
+`--config PATH` to use a different file.
 
 - **harnesses**: how to invoke a CLI. `cmd` is an argv list (no shell); `{prompt}`
   and `{model}` are filled in. `env` is added for that harness only.
@@ -102,11 +103,11 @@ git clone git@github.com:you/webapp.git ~/code/webapp
 
 # install
 git clone <this repo> ~/orchestrator && cd ~/orchestrator
-uv tool install .
+uv tool install --editable .      # editable, so edits to src/orchestrator/config.yaml take effect
 
 # config + secrets
+$EDITOR src/orchestrator/config.yaml   # edit projects
 mkdir -p ~/.config/orchestrator
-cp examples/config.yaml ~/.config/orchestrator/config.yaml   # then edit projects
 printf 'LINEAR_API_KEY=lin_api_...\nOPENROUTER_API_KEY=\n' > ~/.config/orchestrator/env
 chmod 600 ~/.config/orchestrator/env
 set -a; . ~/.config/orchestrator/env; set +a

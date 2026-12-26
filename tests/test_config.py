@@ -33,9 +33,9 @@ def load(tmp_path, text, env=ENV):
 
 
 def test_example_config_loads():
-    cfg = load_config(Path("examples/config.yaml"), ENV)
-    assert cfg.agents["claude"].harness.cmd[0] == "claude"
-    assert cfg.agents["claude"].model == "opus"
+    cfg = load_config(Path("src/orchestrator/config.yaml"), ENV)
+    assert cfg.agents["claude-5-5"].harness.cmd[0] == "claude"
+    assert cfg.agents["claude-5-5"].model == "claude-opus-5-5"
     assert cfg.states.failed == "Blocked"
     assert cfg.projects[0].workflow == "code-pr-review"
     assert cfg.workflows["code-pr-review"].steps[2].save == "pr_url"
