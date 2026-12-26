@@ -15,7 +15,7 @@ harnesses:                       # how to invoke a CLI; argv list, no shell
     cmd: [opencode, run, --model, "{model}", "{prompt}"]
 
 agents:                          # label agent:<name> picks one of these
-  claude-5-5: {harness: claude, model: claude-opus-5-5}
+  opus-5-5: {harness: claude, model: claude-opus-5-5}
   sonnet: {harness: claude, model: sonnet}
   qwen:   {harness: opencode, model: openrouter/qwen/qwen3-coder}
 
