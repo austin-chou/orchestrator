@@ -15,7 +15,7 @@ harnesses:                       # how to invoke a CLI; argv list, no shell
     cmd: [opencode, run, --model, "{model}", "{prompt}"]
 
 agents:                          # label agent:<name> picks one of these
-  claude: {harness: claude, model: opus}
+  claude-5-5: {harness: claude, model: claude-opus-5-5}
   sonnet: {harness: claude, model: sonnet}
   qwen:   {harness: opencode, model: openrouter/qwen/qwen3-coder}
 
@@ -57,7 +57,11 @@ workflows:
     comment: "{{findings}}"
 
 projects:                        # Linear project name → local clone
-  - linear: Web App
-    repo: ~/code/webapp
+  - linear: sat website
+    repo: ~/code/sat
+    base: main
+    workflow: code-pr-review
+  - linear: haha party games
+    repo: ~/code/haha-party-games
     base: main
     workflow: code-pr-review
