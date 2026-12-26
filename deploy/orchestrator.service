@@ -1,0 +1,11 @@
+[Unit]
+Description=Run coding agents on ready Linear tickets
+
+[Service]
+Type=oneshot
+# user units get a minimal PATH; claude, uv and opencode live in ~/.local/bin
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/.config/orchestrator/env
+# backstop only: steps have their own timeouts; a killed run is reclaimed as "Interrupted"
+TimeoutStartSec=12h
+ExecStart=%h/.local/bin/orchestrator run
